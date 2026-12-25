@@ -657,7 +657,7 @@ RT.game = (function () {
    */
   let customLevel = null, rescueFailed = false;
   function loadLevel(ix, custom) {
-    viewZoom=1;overview=false;viewIntroduced=false;manualOrbit=false;applyViewZoom(1);
+    viewZoom=1;overview=false;preparedShot=-1;manualOrbit=false;applyViewZoom(1);
     damageBounds=null;damageSnapshots.clear();damageTargets.clear();
     customLevel = custom || null;rescueFailed=false;levelPickups=[];collectedGoals.clear();
     clearBlocks();
@@ -1440,7 +1440,7 @@ RT.game = (function () {
    * frame (see update() below) for anyone the zoom below would bother.
    */
   let aimFrameBlocks=[],aimFrameAspect=0,compactAim=0;
-  let viewZoom=1,overview=false,viewIntroduced=false,manualOrbit=false;
+  let viewZoom=1,overview=false,preparedShot=-1,manualOrbit=false;
   // Fit occupied pieces rather than the grid's empty margins. Keep space for HUD
   // controls and crate emblems, and include protected characters in the foreground.
   function castleFrame(direction,frameBlocks=aimFrameBlocks,fitZoom=camera.zoom){
@@ -1458,9 +1458,19 @@ RT.game = (function () {
   function updateAim(force=false) {
     applyViewZoom(viewZoom);if(manualOrbit&&!force)return;
     refreshAimFrame();
-    if(overview){camera.position.set(5,4.6,8);camera.lookAt(0,1.5,-5);}else{camera.position.copy(AIM_POS);camera.lookAt(AIM_LOOKAT);}
+    if(overview){
+      // A portrait viewport needs less side offset to keep the entire sweep in view.
+      const side=tapPlay()&&!aimModeOn()?5*Math.min(1,camera.aspect**1.5):5;
+      camera.position.set(side,4.6,8);camera.lookAt(0,1.5,-5);
+    }else{camera.position.copy(AIM_POS);camera.lookAt(AIM_LOOKAT);}
   }
-  function prepareShotView(){if(!viewIntroduced&&boltsUsed===0){viewIntroduced=true;showView('ballista');}}
+  function prepareShotView(){
+    // At zero power the impact ring falls below the castle close-up.
+    // Frame each new switch shot once, so returning from Zoom keeps the chosen view.
+    if(preparedShot===boltsUsed)return;
+    preparedShot=boltsUsed;
+    if(boltsUsed===0||(tapPlay()&&!aimModeOn()))showView('ballista');
+  }
   function showView(kind){overview=kind==='ballista';manualOrbit=false;CAM.pointerAiming=false;CAM.targetScene=null;chargeZoomActive=false;updateAim(true);}
   function beginAimView(){if(overview)showView('aim');applyViewZoom(viewZoom);}
   function zoomView(amount){viewZoom=U.clamp(viewZoom*Math.exp(amount),.55,1.65);applyViewZoom(viewZoom);return Math.round(viewZoom*100);}

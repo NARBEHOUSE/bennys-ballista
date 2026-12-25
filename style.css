@@ -132,5 +132,6 @@ body[data-screen=story][data-choice-scan=true] #ballistaScanStatus{position:fixe
 /* Preserve the game’s inset focus ring, distinguishing only scan pause. */
 .choice[data-narbe-scan-paused],button[data-narbe-scan-paused],input[data-narbe-scan-paused]{outline-style:dotted!important}
 /* Keep the current switch action readable while aiming in steps. */
-#controlHint.stepCue {font-size:clamp(13px,1.6vw,18px);font-weight:800;color:var(--ink)}
+#manualControls.switchAim #chargeLabel{font-size:15px;font-weight:800;background:var(--text);color:var(--panel)}
+#controlHint.stepCue {font-size:clamp(13px,1.6vw,18px);font-weight:800;color:var(--text)}
 @media(max-width:700px){footer:has(.stepCue) #modeLabel{display:none}#controlHint.stepCue{text-align:center}}

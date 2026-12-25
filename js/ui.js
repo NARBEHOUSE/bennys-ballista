@@ -43,7 +43,9 @@ RT.ui = (function () {
       return scan+' to aim · '+select+' to charge and release · Keep holding to pause';
     }
     if(window.NarbeShot?.incremental())return (charging?'Fire':'Charge')+' · '+shotHint();
-    return shotHint();
+    if(pointerLocation)return shotHint();
+    const select=window.NarbeSwitchInput.hints().select;
+    return charging?select+' to fire':(aimDir<0?'Aim moving left':'Aim moving right')+' · '+select+' to charge';
   }
   function tapInstructions(){
     return (window.NarbeShot?.incremental()?
@@ -262,7 +264,10 @@ RT.ui = (function () {
   }
   function positionTargets(){if(screen||stage!=='target')return;[...$('targetPins').children].forEach((b,i)=>b.hidden=i!==targetCursor);}
   function manualMenu(){
-    if(G.tapPlay())range=0;
+    if(G.tapPlay()){
+      range=0;
+      if(stage==='ammo'&&!window.NarbeShot?.incremental())aimDir=-1;
+    }
     fieldView('manual');aimHeld=charging=false;selected=null;choices=[];scan=-1;restartScan();G.setAimMode('sweep');setPreview({yawRad:yaw*Math.PI/180,rangePct:range});paintCharge();
     $('controlHint').textContent=manualHint();
     if(G.tapPlay()){
@@ -274,7 +279,7 @@ RT.ui = (function () {
   }
   function paintCharge(){
     const manual=stage==='manual'&&!screen&&pointerCharge===null;
-    const steps=manual&&G.tapPlay()&&window.NarbeShot?.incremental()&&!pointerLocation;
+    const switchAim=manual&&G.tapPlay()&&!pointerLocation;
     G.CAM.chargeAiming=charging&&(enterDown||G.tapPlay())&&manual;
     const power=Math.round(range)+'%';
     const angle=Math.round(yaw);
@@ -282,9 +287,10 @@ RT.ui = (function () {
     $('chargeFill').style.strokeDasharray=range+' 100';
     $('chargeTrack').setAttribute('aria-valuenow',Math.round(range));
     $('chargeLabel').textContent=charging?power:pointerLocation?
-      (pointerSolution?.reachable?(pointerSolution.blocked?'Obstructed':'Ready'):'Out of reach'):steps?direction:power;
+      (pointerSolution?.reachable?(pointerSolution.blocked?'Obstructed':'Ready'):'Out of reach'):switchAim?direction:power;
     $('manualControls').classList.toggle('charging',charging);
-    $('controlHint').classList.toggle('stepCue',!!steps);
+    $('manualControls').classList.toggle('switchAim',switchAim);
+    $('controlHint').classList.toggle('stepCue',switchAim);
   }
   function positionCharge(){if(screen||stage!=='manual'||!preview)return;const p=G.projectTarget(preview.points[preview.points.length-1]),r=$('cvWrap').getBoundingClientRect();$('manualControls').style.left=(pointerLocation?pointerLocation.x-r.left:U.clamp((p.x+1)*r.width/2,50,r.width-50))+'px';$('manualControls').style.top=(pointerLocation?pointerLocation.y-r.top:U.clamp((1-p.y)*r.height/2,50,r.height-50))+'px';}
   function startAim(){if(stage!=='manual'||screen||!canAct()||aimHeld)return;G.beginAimView();clearPointerTarget();aimDir*=-1;aimHeld=true;sound('hover');paintCharge();}
@@ -299,7 +305,7 @@ RT.ui = (function () {
     choices.forEach((c,i)=>c.element.onclick=()=>choose(i));scan=-1;syncChoiceMenu();focus();restartScan();zoomReadout();$('controlHint').textContent=controlHint();announceMenu('Camera controls. Scan for an option. Select to choose.');
   }
   function openMenu(name){if(stage==='explore'){clearHeld();leaveExplore(false);return;}if(G.CAM.phase==='ATTRACT')return;moving=false;aimHeld=charging=false;clearHeld();settingReturn=started?'pause':'welcome';if(G.CAM.phase!=='MENU')G.openMenu();screen=name;menu();}
-  function resume(){G.closeMenu();screen='';if(!started){started=true;ammoMenu();}else if(stage==='flight')flightMenu();else if(stage==='ammo')ammoMenu();else {G.setAimMode(easyAim()?'easy':'sweep');if(easyAim())targetMenu();else manualMenu();}}
+  function resume(){G.closeMenu();screen='';if(!started){started=true;ammoMenu();}else if(stage==='flight')flightMenu();else if(stage==='ammo')ammoMenu();else {G.setAimMode(easyAim()?'easy':'sweep');if(easyAim())targetMenu();else {if(G.tapPlay())G.showView('ballista');manualMenu();}}}
   function exit(){speak('Returning to the hub.');if(window.parent!==window)window.parent.postMessage({action:'focusBackButton'},'*');else window.location.href='/bennyshub/index.html';}
   function setting(label,sub,fn){return {label,sub,action:()=>{fn();menu({preserve:true});const c=choices[scan];if(c)choiceScanner.announce(c.label+'. '+c.sub);}};}
   function mainMenu(){clearHeld();G.openMenu();started=false;stage='welcome';screen='welcome';settingReturn='welcome';menu();}
@@ -429,7 +435,7 @@ RT.ui = (function () {
     highlight(item,state={},value){
       if(stage!=='manual'||screen)return;
       $('btnPause').classList.toggle('scanFocus',item?.id==='pause');
-      $('controlHint').textContent=state.parked?'Parked':!item?manualHint():
+      $('controlHint').textContent=state.parked?'Parked':(!item||(item.id==='action'&&!window.NarbeShot?.incremental()))?manualHint():
         [item.label,value||shotHint(),state.braked?'Scan paused':''].filter(Boolean).join(' · ');
     },
     active:()=>stage==='manual'&&!screen&&window.NarbeGameTap.active()&&canAct()&&pointerCharge===null&&!pointerAim&&!cameraDrag,
@@ -508,7 +514,14 @@ RT.ui = (function () {
     if(stage==='manual'&&!screen&&canAct()){
       const tap=G.tapPlay();
       const sweeping=aimHeld||(tap&&!charging&&!pointerLocation&&!cameraDrag&&!shot?.frozen()&&window.NarbeSwitchInput.isNeutral());
-      if(sweeping){const half=D.yawLimit(G.currentLevel())*180/Math.PI;yaw+=aimDir*D.CFG.YAW_DEG_PER_S*dt;if(Math.abs(yaw)>=half){yaw=U.clamp(yaw,-half,half);aimDir*=-1;}}
+      if(sweeping){
+        const half=D.yawLimit(G.currentLevel())*180/Math.PI;
+        yaw+=aimDir*D.CFG.YAW_DEG_PER_S*dt;
+        if(Math.abs(yaw)>=half){
+          yaw=U.clamp(yaw,-half,half);aimDir*=-1;
+          if(tap)$('controlHint').textContent=manualHint();
+        }
+      }
       if(charging){
         if(!tap||pointerCharge!==null) range=Math.min(100,range+(pointerCharge!==null?25:17.5)*dt);
         else if(!shot?.frozen()&&(U.sm().getSettings().selectionActivation==='press'||window.NarbeSwitchInput.isNeutral()))
@@ -527,10 +540,17 @@ RT.ui = (function () {
     window.addEventListener('pointerup',e=>{if(cameraDrag?.id!==e.pointerId||e.button!==2)return;e.preventDefault();cameraDrag=null;G.showView('aim');pointerSolution=null;if(cv.hasPointerCapture(e.pointerId))cv.releasePointerCapture(e.pointerId);});
     const pointerReady=()=>stage==='manual'&&!screen&&canAct()&&!enterDown&&!spaceDown&&
       !(G.tapPlay()&&charging&&pointerCharge===null);
+    const autoSweep=()=>G.tapPlay()&&!window.NarbeShot?.incremental();
     const pointAt=e=>{G.beginAimView();const solution=G.aimAtPointer(e.clientX,e.clientY,ammo);pointerLocation={x:e.clientX,y:e.clientY};pointerSolution=charging?null:solution;G.CAM.pointerAiming=true;aimHeld=false;if(solution?.reachable){yaw=solution.yawRad*180/Math.PI;if(charging){setPreview({yawRad:solution.yawRad,rangePct:range});}else{range=solution.rangePct;setPreview(solution);}}paintCharge();positionCharge();};
-    const beginPointer=e=>{if(e.button!==0||!pointerReady()||charging)return;e.preventDefault();if(e.currentTarget===cv)pointAt(e);cv.setPointerCapture(e.pointerId);if(e.pointerType==='mouse'){if(!pointerSolution?.reachable)return;pointerCharge=e.pointerId;startCharge(true);G.CAM.pointerAiming=true;}else{pointerAim={id:e.pointerId};}};
+    const beginPointer=e=>{if(e.button!==0||!pointerReady()||charging)return;e.preventDefault();if(e.currentTarget===cv||(autoSweep()&&!pointerLocation))pointAt(e);if(autoSweep())$('controlHint').textContent=shotHint();cv.setPointerCapture(e.pointerId);if(e.pointerType==='mouse'){if(!pointerSolution?.reachable)return;pointerCharge=e.pointerId;startCharge(true);G.CAM.pointerAiming=true;}else{pointerAim={id:e.pointerId};}};
     cv.addEventListener('pointerdown',beginPointer);$('btnPointerFire').addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')beginPointer(e);});
-    const movePointer=e=>{if(cameraDrag)return;if(!pointerReady())return;if(pointerCharge!==null&&pointerCharge!==e.pointerId)return;if(e.pointerType!=='mouse'&&pointerAim?.id!==e.pointerId)return;e.preventDefault();pointAt(e);};cv.addEventListener('pointermove',movePointer);$('btnPointerFire').addEventListener('pointermove',movePointer);
+    const movePointer=e=>{
+      if(cameraDrag||!pointerReady())return;
+      // Passive mouse motion must not latch a pointer target and stop a switch sweep.
+      if(autoSweep()&&e.pointerType==='mouse'&&pointerCharge===null)return;
+      if(pointerCharge!==null&&pointerCharge!==e.pointerId)return;if(e.pointerType!=='mouse'&&pointerAim?.id!==e.pointerId)return;e.preventDefault();pointAt(e);
+    };
+    cv.addEventListener('pointermove',movePointer);$('btnPointerFire').addEventListener('pointermove',movePointer);
     window.addEventListener('pointerup',e=>{if(pointerCharge!==e.pointerId&&pointerAim?.id!==e.pointerId)return;const fired=pointerCharge===e.pointerId&&pointerReady()&&charging;cancelPointer();if(fired){charging=false;fire();}if(cv.hasPointerCapture(e.pointerId))cv.releasePointerCapture(e.pointerId);});
     const cancelCharge=()=>{if(pointerCharge!==null)charging=false;cancelPointer();paintCharge();};
     cv.addEventListener('pointercancel',cancelCharge);cv.addEventListener('lostpointercapture',cancelCharge);cv.addEventListener('pointerleave',()=>{mouseLast=null;});window.addEventListener('blur',cancelCharge);
