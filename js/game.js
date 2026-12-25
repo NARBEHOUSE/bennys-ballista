@@ -1867,7 +1867,9 @@ RT.game = (function () {
     return !!policy && (policy.selectionActivation === 'press' || policy.longPressShortcuts === false);
   }
   function aimModeOn() {
-    return tapPlay() ? U.sm().getSettings().autoScan || save.easyAim : save && save.aimMode !== 'sweep';
+    // Auto Scan can step through manual aim and power without a second switch.
+    if (tapPlay()) return save.easyAim || (U.sm().getSettings().autoScan && !window.NarbeShot?.incremental());
+    return save && save.aimMode !== 'sweep';
   }
   function setAimMode(mode) {
     if (tapPlay()) return; // Effective mode follows the existing Auto Scan / Easy Aim preferences.

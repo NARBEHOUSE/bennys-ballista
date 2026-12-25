@@ -22,27 +22,32 @@ RT.ui = (function () {
   function callForHelp(){const say=()=>{$('caption').textContent='I need help';return U.vm()?.speak('I need help',{force:true});};return window.NarbeCommunicationSpeech?NarbeCommunicationSpeech.help(say):say();}
   function sound(name){try{window.SafeAudio?.play(name,.45);}catch{}}
   function auto(){return !!U.sm()?.getSettings().autoScan;}
-  function easyAim(){return auto()||G.save.easyAim;}
+  function easyAim(){return G.tapPlay()?G.aimModeOn():auto()||G.save.easyAim;}
   function controlHint(){
     const {auto,scan,select,reverse}=window.NarbeSwitchInput.hints();
     return (auto?'Auto Scan':scan+' = next'+(reverse?' · hold '+scan+' = back':''))+' · '+select+' = choose';
   }
   function easyLabel(){
     if(G.save.easyAim)return 'On — choose key targets';
-    if(G.tapPlay()&&!auto())return window.NarbeShot?.incremental()?'Off — aim and charge in steps':'Off — sweep and tap to charge';
+    if(G.tapPlay()&&!easyAim())return window.NarbeShot?.incremental()?'Off — aim and charge in steps':'Off — sweep and tap to charge';
     return auto()?'Auto scan uses key targets':'Off — hold to aim and charge';
   }
   function aimLabel(){return (auto()?'One switch':'Two switches')+' · '+(easyAim()?'Easy aim':window.NarbeShot?.incremental()?'Aim and charge in steps':G.tapPlay()?'Tap to charge':'Hold to aim');}
+  function shotHint(){
+    const {auto,scan,select}=window.NarbeSwitchInput.hints();
+    return (auto?'Auto Scan':scan+' = next')+' · '+select+' = choose';
+  }
   function manualHint(){
     if(!G.tapPlay()){
       const {scan,select}=window.NarbeSwitchInput.hints();
       return scan+' to aim · '+select+' to charge and release · Keep holding to pause';
     }
-    return controlHint();
+    if(window.NarbeShot?.incremental())return (charging?'Fire':'Charge')+' · '+shotHint();
+    return shotHint();
   }
   function tapInstructions(){
     return (window.NarbeShot?.incremental()?
-      'Choose Aim left or Aim right to turn one degree at a time. Choose Charge, then adjust power in five percent steps. Choose Fire to shoot.':
+      'Scan to Aim right or Aim left. Select once for each degree. Choose Charge, then scan to More power or Less power. Select once for each five percent. Choose Fire to shoot.':
       'Aim sweeps automatically. Select to lock aim and start at zero power. Power rises, waits one second at full, then falls and repeats. Select again to fire.')+
       ' Scan to Pause and select it for ammunition and zoom.';
   }
@@ -173,7 +178,7 @@ RT.ui = (function () {
     return '<svg class="ammoArt" viewBox="0 0 190 130" aria-hidden="true"><ellipse cx="96" cy="113" rx="62" ry="7" fill="#263e3518"/>'+shapes[id]+'</svg><span class="tag">'+ammoCopy[id][0]+'</span>';
   }
   let ammoCursor=0,targetCursor=0;
-  function fieldView(nextStage){$('zoomControls').hidden=true;$('btnZoom').hidden=!['ammo','manual','target'].includes(nextStage);G.CAM.chargeAiming=false;storyBeat=null;$('skipStory').hidden=true;G.CAM.targetScene=null;cancelPointer();clearPointerTarget();G.showNarrator(false);document.body.dataset.storyScene='false';
+  function fieldView(nextStage){$('controlHint').classList.remove('stepCue');$('zoomControls').hidden=true;$('btnZoom').hidden=!['ammo','manual','target'].includes(nextStage);G.CAM.chargeAiming=false;storyBeat=null;$('skipStory').hidden=true;G.CAM.targetScene=null;cancelPointer();clearPointerTarget();G.showNarrator(false);document.body.dataset.storyScene='false';
     $('exploreControls').hidden=true;stage=nextStage;screen='';lastPresentation=null;document.body.dataset.screen=stage;
     $('overlay').hidden=true;$('shotbar').hidden=true;$('hud').hidden=false;$('btnPause').hidden=false;
     $('minimap').hidden=true;$('ammoPicker').hidden=stage!=='ammo';$('targetLayer').hidden=stage!=='target';$('targetStatus').hidden=stage!=='target';$('btnChangeAmmo').hidden=stage!=='target';$('manualControls').hidden=stage!=='manual';
@@ -264,10 +269,23 @@ RT.ui = (function () {
       speak(tapInstructions());
       return;
     }
-    const {scan,select}=window.NarbeSwitchInput.hints();
-    speak('Hold ' + scan + ' to aim. Each press reverses direction. Hold ' + select + ' to charge, then release to fire. You can hold ' + scan + ' and ' + select + ' together to aim while charging. Keep holding ' + select + ' for pause, ammunition and zoom controls.'+(G.save.aimSounds?' Aim sounds: ticks get faster near an objective. A double chime means the shot hits it.':''));
+    const {scan:scanKey,select:selectKey}=window.NarbeSwitchInput.hints();
+    speak('Hold ' + scanKey + ' to aim. Each press reverses direction. Hold ' + selectKey + ' to charge, then release to fire. You can hold ' + scanKey + ' and ' + selectKey + ' together to aim while charging. Keep holding ' + selectKey + ' for pause, ammunition and zoom controls.'+(G.save.aimSounds?' Aim sounds: ticks get faster near an objective. A double chime means the shot hits it.':''));
   }
-  function paintCharge(){G.CAM.chargeAiming=charging&&(enterDown||G.tapPlay())&&pointerCharge===null&&stage==='manual'&&!screen;const shown=range;$('chargeFill').style.strokeDasharray=shown+' 100';$('chargeTrack').setAttribute('aria-valuenow',Math.round(shown));$('chargeLabel').textContent=charging?Math.round(range)+'%':pointerLocation?(pointerSolution?.reachable?(pointerSolution.blocked?'Obstructed':charging?'Charging':'Ready'):'Out of reach'):Math.round(range)+'%';$('manualControls').classList.toggle('charging',charging);}
+  function paintCharge(){
+    const manual=stage==='manual'&&!screen&&pointerCharge===null;
+    const steps=manual&&G.tapPlay()&&window.NarbeShot?.incremental()&&!pointerLocation;
+    G.CAM.chargeAiming=charging&&(enterDown||G.tapPlay())&&manual;
+    const power=Math.round(range)+'%';
+    const angle=Math.round(yaw);
+    const direction=Math.abs(angle)+'°'+(angle<0?' L':angle>0?' R':'');
+    $('chargeFill').style.strokeDasharray=range+' 100';
+    $('chargeTrack').setAttribute('aria-valuenow',Math.round(range));
+    $('chargeLabel').textContent=charging?power:pointerLocation?
+      (pointerSolution?.reachable?(pointerSolution.blocked?'Obstructed':'Ready'):'Out of reach'):steps?direction:power;
+    $('manualControls').classList.toggle('charging',charging);
+    $('controlHint').classList.toggle('stepCue',!!steps);
+  }
   function positionCharge(){if(screen||stage!=='manual'||!preview)return;const p=G.projectTarget(preview.points[preview.points.length-1]),r=$('cvWrap').getBoundingClientRect();$('manualControls').style.left=(pointerLocation?pointerLocation.x-r.left:U.clamp((p.x+1)*r.width/2,50,r.width-50))+'px';$('manualControls').style.top=(pointerLocation?pointerLocation.y-r.top:U.clamp((1-p.y)*r.height/2,50,r.height-50))+'px';}
   function startAim(){if(stage!=='manual'||screen||!canAct()||aimHeld)return;G.beginAimView();clearPointerTarget();aimDir*=-1;aimHeld=true;sound('hover');paintCharge();}
   function startCharge(pointer=false){if(stage!=='manual'||screen||!canAct()||charging)return;G.beginAimView();charging=true;if(pointer)pointerSolution=null;else clearPointerTarget();powerCycle?.reset();range=0;paintCharge();setPreview({yawRad:yaw*Math.PI/180,rangePct:range});}
@@ -317,7 +335,7 @@ RT.ui = (function () {
       items=[{label:'Back',action:()=>{screen=settingReturn;menu();}},setting('Text to speech',on(v?.getSettings().ttsEnabled),()=>v?.toggleTTS()),setting('Voice',v?.getVoiceDisplayName(v?.getCurrentVoice())||'System voice',()=>v?.cycleVoice()),setting('Shot limit',G.save.endlessBolts?'Unlimited shots':'Limited shots',()=>G.setEndlessBolts(!G.save.endlessBolts)),setting('Easy aim',easyLabel(),()=>{G.setEasyAim(!G.save.easyAim);targets=[];}),setting('Aim sounds',G.save.aimSounds?'On — near: ticks; on target: chime':'Off — sound guide for manual aim',()=>{G.setAimSounds(!G.save.aimSounds);aimCueAt=-Infinity;}),setting('Auto scan',auto()?'On — highlights advance automatically':'Off — Scan moves the highlight',()=>s?.toggleAutoScan({refresh:()=>menu({preserve:true})})),setting('Scan speed',(interval()/1000)+' seconds',()=>s?.cycleScanSpeed()),setting('Camera movement',G.steadyCameraOn()?'Reduced — fixed view, no shake':'Follow shots and collapses',()=>G.setSteadyCamera(!G.steadyCameraOn())),setting('Color theme',G.getTheme(),()=>{const ts=['storybook','dark','light','contrast'];G.setTheme(ts[(ts.indexOf(G.getTheme())+1)%ts.length]);}),setting('Graphics quality',hubGraphics.label().replace('Graphics quality: ',''),()=>hubGraphics.cycle()),setting('Visual effects',({full:'Full — sparks, dust and debris',gentle:'Gentle — fewer particles',minimal:'Minimal — no particles'})[RT.effects.getIntensity()],()=>{const modes=['full','gentle','minimal'];RT.effects.setIntensity(modes[(modes.indexOf(RT.effects.getIntensity())+1)%3]);}),setting('Sound effects',on(RT.audio?.isEnabled()),()=>RT.audio?.setEnabled(!RT.audio.isEnabled())),setting('Music',on(RT.audio?.isMusicEnabled()),()=>RT.audio?.setMusicEnabled(!RT.audio.isMusicEnabled())),{label:'Castle Workshop',sub:'Build and edit castles',action:()=>{editorCastleId=null;editorCampaignId=null;screen='editorWarning';menu();}},{label:'Reset all campaigns',sub:'Clear campaign progress and scores',action:()=>{screen='resetCampaigns';menu();}}];
     }else if(screen==='help'){
       title='How to play';
-      hint=G.tapPlay()?(easyAim()?'Scan for ammunition and select it. Easy aim shows target choices. Select a target to fire. Zoom, Pause and Change ammunition are available in the scan.':'Choose ammunition. '+tapInstructions()):'Scan for ammunition and select it. Easy aim offers key areas. Select a target to fire. With Auto Scan, the highlight moves for you. With both off, hold ' + window.NarbeSwitchInput.label('scan') + ' to aim and ' + window.NarbeSwitchInput.label('select') + ' to charge, then release to fire. Mouse: move to aim, keep aiming while holding click to charge, and release to fire.';note=started?RT.levelBrief.summary(G.currentLevel()):'Easy aim and Auto Scan are in Settings. Auto Scan always provides targets for one-switch play.';if(started)spoken='How to play. '+hint+' '+RT.levelBrief.instructions(G.currentLevel());
+      hint=G.tapPlay()?(easyAim()?'Scan for ammunition and select it. Easy aim shows target choices. Select a target to fire. Zoom, Pause and Change ammunition are available in the scan.':'Choose ammunition. '+tapInstructions()):'Scan for ammunition and select it. Easy aim offers key areas. Select a target to fire. With Auto Scan, the highlight moves for you. With both off, hold ' + window.NarbeSwitchInput.label('scan') + ' to aim and ' + window.NarbeSwitchInput.label('select') + ' to charge, then release to fire. Mouse: move to aim, keep aiming while holding click to charge, and release to fire.';note=started?RT.levelBrief.summary(G.currentLevel()):'Easy aim offers targets. For step-by-step aiming, turn Easy aim off and choose Step by step in Hub Settings.';if(started)spoken='How to play. '+hint+' '+RT.levelBrief.instructions(G.currentLevel());
       items=[{label:'Back',action:()=>{screen=settingReturn;menu();}}];
     }else if(screen==='editorWarning'){
       title='Castle Workshop · mouse and keyboard needed';
@@ -412,7 +430,7 @@ RT.ui = (function () {
       if(stage!=='manual'||screen)return;
       $('btnPause').classList.toggle('scanFocus',item?.id==='pause');
       $('controlHint').textContent=state.parked?'Parked':!item?manualHint():
-        [item.label,value,state.braked?'Scan paused':''].filter(Boolean).join(' · ');
+        [item.label,value||shotHint(),state.braked?'Scan paused':''].filter(Boolean).join(' · ');
     },
     active:()=>stage==='manual'&&!screen&&window.NarbeGameTap.active()&&canAct()&&pointerCharge===null&&!pointerAim&&!cameraDrag,
     label:()=>charging?'Fire':'Charge',
@@ -516,7 +534,23 @@ RT.ui = (function () {
     window.addEventListener('pointerup',e=>{if(pointerCharge!==e.pointerId&&pointerAim?.id!==e.pointerId)return;const fired=pointerCharge===e.pointerId&&pointerReady()&&charging;cancelPointer();if(fired){charging=false;fire();}if(cv.hasPointerCapture(e.pointerId))cv.releasePointerCapture(e.pointerId);});
     const cancelCharge=()=>{if(pointerCharge!==null)charging=false;cancelPointer();paintCharge();};
     cv.addEventListener('pointercancel',cancelCharge);cv.addEventListener('lostpointercapture',cancelCharge);cv.addEventListener('pointerleave',()=>{mouseLast=null;});window.addEventListener('blur',cancelCharge);
-    $('btnPointerFire').onclick=e=>{if(e.pointerType==='mouse')return;if(stage==='manual'&&!screen&&!charging&&(!pointerLocation||pointerSolution?.reachable)){aimHeld=false;fire();}};
+    // The marker follows a tap on the field. A mobile browser can retarget
+    // that same click to Fire, even when the pointer started on the canvas.
+    const fireButton=$('btnPointerFire');
+    const switchCharging=()=>stage==='manual'&&!screen&&canAct()&&G.tapPlay()&&charging&&pointerCharge===null;
+    let pressedFire=false;
+    document.addEventListener('pointerdown',e=>{
+      pressedFire=e.target===fireButton&&e.isPrimary&&e.button===0&&!pointerAim&&(pointerReady()||switchCharging());
+    },true);
+    document.addEventListener('pointercancel',()=>{pressedFire=false;},true);
+    fireButton.onclick=e=>{
+      const intentional=pressedFire||(!e.pointerType&&e.detail===0); // Include keyboard and assistive clicks.
+      pressedFire=false;
+      if(!intentional)return;
+      if(switchCharging()){finishCharge();return;}
+      if(e.pointerType==='mouse')return;
+      if(stage==='manual'&&!screen&&!charging&&(!pointerLocation||pointerSolution?.reachable)){aimHeld=false;fire();}
+    };
     document.addEventListener('ballista-ammo-unlocked',e=>{clearTimeout(pickupNoticeTimer);$('pickupNoticeIcon').innerHTML=ammoArt(e.detail.id);$('pickupNoticeName').textContent=e.detail.name+(e.detail.count?' +'+e.detail.count:'');$('pickupNotice').querySelector('span').textContent=e.detail.count?e.detail.count+' shots added · ready for your next shot':e.detail.goalCollected?'Mission item collected · unlimited shots available':'Unlimited ammo unlocked for this kingdom';$('pickupNotice').hidden=false;pickupNoticeTimer=setTimeout(()=>{$('pickupNotice').hidden=true;},4500);speak(e.detail.count?e.detail.count+' '+e.detail.name+' shots collected.':e.detail.goalCollected?e.detail.name+' collected for your mission.':e.detail.name+' unlocked. Unlimited shots for this kingdom.');});
     phase='ATTRACT';}
   return {init,tick,__test:{targetPlans:()=>targets.map(t=>({label:t.label,p:{...t.p}})),previewAt(y,r){yaw=y;range=r;setPreview({yawRad:y*Math.PI/180,rangePct:r});},assessAim,aimCue:()=>({...aimCueState}),choiceState:()=>choiceActive?choiceScanner?.getState():null,state:()=>({stage,screen,scan,choiceActive,choices:choices.map(c=>c.label),ammo:ammo?.id,ammoCursor,targets:targets.length,selected:selected?.label,moving,aimHeld,charging,yaw,range}),pressSpace:()=>keyDown({code:'Space',preventDefault(){}}),releaseSpace:()=>keyUp({code:'Space',preventDefault(){}}),pressReturn:()=>keyDown({code:'Enter',preventDefault(){}}),releaseReturn:()=>keyUp({code:'Enter',preventDefault(){}})}};
