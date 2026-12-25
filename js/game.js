@@ -329,7 +329,7 @@ RT.game = (function () {
     if (!previewGroup) return;
     if (!trace || CAM.phase !== 'AIM') { previewGroup.visible = false; CAM.aimTracing = false; CAM.areaAiming = false; return; }
     previewGroup.visible = !CAM.targetScene;
-    CAM.aimTracing = save.aimMode === "sweep";
+    CAM.aimTracing = !aimModeOn();
     CAM.areaAiming = !CAM.aimTracing;
 
     setLoadedAmmo(trace.ammo);
@@ -1862,8 +1862,18 @@ RT.game = (function () {
   }
   function setSteadyCamera(on) { save.steadyCamera = !!on; persistSave(); }
 
-  function aimModeOn() { return save && save.aimMode !== 'sweep'; }
-  function setAimMode(mode) { save.aimMode = ['easy', 'target', 'sweep'].includes(mode) ? mode : 'easy'; persistSave(); }
+  function tapPlay() {
+    const policy = globalThis.NarbeSwitchInput?.desktop && U.sm()?.getSettings();
+    return !!policy && (policy.selectionActivation === 'press' || policy.longPressShortcuts === false);
+  }
+  function aimModeOn() {
+    return tapPlay() ? U.sm().getSettings().autoScan || save.easyAim : save && save.aimMode !== 'sweep';
+  }
+  function setAimMode(mode) {
+    if (tapPlay()) return; // Effective mode follows the existing Auto Scan / Easy Aim preferences.
+    save.aimMode = ['easy', 'target', 'sweep'].includes(mode) ? mode : 'easy';
+    persistSave();
+  }
 
   /* ── Colour profile ───────────────────────────────────────────────────────
    * index.html has carried four full palettes since the step-2 rewrite, but
@@ -2013,7 +2023,7 @@ RT.game = (function () {
     isCustom() { return !!customLevel; },
     rescueFailed() { return rescueFailed; },
     openMenu, closeMenu, setMinimapSize, setSteadyCamera, setEndlessBolts, steadyCameraOn,
-    getTheme, setTheme, aimModeOn, setAimMode, setEasyAim, setAimSounds,
+    getTheme, setTheme, aimModeOn, setAimMode, setEasyAim, setAimSounds, tapPlay,
     setExploring,
     exploreView(index) { const names=['Front view','Right view','Back view','Left view','Overhead view'],angle=[.18,Math.PI/2,Math.PI,-Math.PI/2,0][index];const frame=castleFrame(index===4?new THREE.Vector3(0,1,.12):new THREE.Vector3(Math.sin(angle),.36,Math.cos(angle)));camera.position.copy(frame.position);camera.lookAt(frame.look);return names[index]; },
     showcase() { if (!liveLevel) return; camera.position.set(17, 10, -liveLevel.dist + 23); camera.lookAt(-5, 2.5, -liveLevel.dist); },

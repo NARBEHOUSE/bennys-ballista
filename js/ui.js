@@ -23,20 +23,41 @@ RT.ui = (function () {
   function sound(name){try{window.SafeAudio?.play(name,.45);}catch{}}
   function auto(){return !!U.sm()?.getSettings().autoScan;}
   function easyAim(){return auto()||G.save.easyAim;}
-  function aimLabel(){return (auto()?'One switch':'Two switches')+' · '+(easyAim()?'Easy aim':'Hold to aim');}
+  function controlHint(){
+    const {auto,scan,select,reverse}=window.NarbeSwitchInput.hints();
+    return (auto?'Auto Scan':scan+' = next'+(reverse?' · hold '+scan+' = back':''))+' · '+select+' = choose';
+  }
+  function easyLabel(){
+    if(G.save.easyAim)return 'On — choose key targets';
+    if(G.tapPlay()&&!auto())return window.NarbeShot?.incremental()?'Off — aim and charge in steps':'Off — sweep and tap to charge';
+    return auto()?'Auto scan uses key targets':'Off — hold to aim and charge';
+  }
+  function aimLabel(){return (auto()?'One switch':'Two switches')+' · '+(easyAim()?'Easy aim':window.NarbeShot?.incremental()?'Aim and charge in steps':G.tapPlay()?'Tap to charge':'Hold to aim');}
+  function manualHint(){
+    if(!G.tapPlay()){
+      const {scan,select}=window.NarbeSwitchInput.hints();
+      return scan+' to aim · '+select+' to charge and release · Keep holding to pause';
+    }
+    return controlHint();
+  }
+  function tapInstructions(){
+    return (window.NarbeShot?.incremental()?
+      'Choose Aim left or Aim right to turn one degree at a time. Choose Charge, then adjust power in five percent steps. Choose Fire to shoot.':
+      'Aim sweeps automatically. Select to lock aim and start at zero power. Power rises, waits one second at full, then falls and repeats. Select again to fire.')+
+      ' Scan to Pause and select it for ammunition and zoom.';
+  }
   function interval(){return U.sm()?.getScanInterval()||2000;}
   function canAct(){return G.CAM.phase==='AIM';}
   function isOverlay(){return !!screen;}
-  // Only stationary decisions use the shared choice policy. The active-world
-  // ammo/target/flight scanners, Explore patrol preview and timed narration keep
-  // their original input/timing paths.
-  let choiceScanner=null,choiceActive=false,choiceContext=null,choiceStatus=null;
+  // Ammo and Easy Aim wait for a choice, just like the menu. Keep their
+  // previews in the game while using the same brake and parking controls.
+  let choiceScanner=null,choiceActive=false,choiceContext=null,choiceStatus=null,choiceItems=null;
   let choiceSpaceBraking=false,choiceSpaceCancelled=false,lastAuto=auto();
-  function isChoiceMenu(){return (!!screen&&!(screen==='story'&&storyBeat))||(!screen&&stage==='zoom');}
+  function isChoiceMenu(){return screen ? !(screen==='story'&&storyBeat) : ['zoom','ammo','target','explore'].includes(stage);}
   function choiceId(c){return c.scanId;}
   function syncChoiceMenu({preserve=false,restoreId=null}={}){
     if(!isChoiceMenu()||RT.castleFiles.isOpen()){
-      choiceActive=false;choiceContext=null;
+      choiceActive=false;choiceContext=null;choiceItems=null;
       choiceScanner?.sync(null);if(choiceStatus)choiceStatus.hidden=true;
       document.body.dataset.choiceScan='false';return;
     }
@@ -44,9 +65,11 @@ RT.ui = (function () {
     const counts=new Map();
     choices.forEach(c=>{const key=c.id||choiceSpeech(c),n=counts.get(key)||0;counts.set(key,n+1);c.scanId=context+':'+key+':'+n;});
     if(!choiceStatus){choiceStatus=document.createElement('div');choiceStatus.id='ballistaScanStatus';}
-    const parent=screen?$('panel'):$('zoomControls');
+    const field=!screen&&stage!=='zoom';
+    const parent=screen?$('panel'):field?document.body:$('zoomControls');
+    choiceStatus.style.cssText=field?'position:fixed;left:16px;bottom:16px;z-index:200;pointer-events:none':'';
     if(choiceStatus.parentNode!==parent)parent.insertBefore(choiceStatus,parent.firstChild);
-    choiceStatus.hidden=false;choiceActive=true;choiceContext=context;
+    choiceStatus.hidden=false;choiceActive=true;choiceContext=context;choiceItems=choices;
     // The hub's shared adapter (choice-scan-adapter.js), like every other game: it suspends and
     // resumes the scan, opens or updates the list, draws the status badge, and lets Help hold
     // Auto Scan until "I need help" has been said.
@@ -56,7 +79,9 @@ RT.ui = (function () {
       onHighlight(entry,state){
         if(!choiceActive)return;
         const item=entry?.source||null;
-        scan=state.index;focus();
+        scan=state.index;
+        item?.preview?.();
+        focus();
         document.body.dataset.choiceScan='true';document.body.dataset.choiceIndex=String(scan);
         document.body.dataset.choiceSelected=state.parked?'parked':item?.scanId||'park';
         document.body.dataset.choiceState=state.parked?'parked':state.braked?'paused':auto()?'running':'step';
@@ -73,19 +98,26 @@ RT.ui = (function () {
     if(fresh)choiceScanner.setInputHeld(spaceDown||enterDown);
   }
   function announceMenu(text){
+    if(screen==='editorWarning'||screen==='exportWarning'){
+      const ticket=U.vm()?.speak(text,{force:true,longForm:true});
+      window.NarbeChoiceScanAdapter?.holdForSpeech(ticket,text);
+      return ticket;
+    }
     // With Parking on, menus open parked (scan-manager.js): say so, and how to start.
-    if(choiceActive){const parkingLabel=U.sm().isParkingEnabled()&&scan<0,parked=!!choiceScanner.getState()?.parked;return choiceScanner.announce(text+(parkingLabel?(parked?' Parked. Press Enter to start scanning.':' Park.'):''),{parkingLabel});}
+    if(choiceActive){const parkingLabel=U.sm().isParkingEnabled()&&scan<0,parked=!!choiceScanner.getState()?.parked;return choiceScanner.announce(text+(parkingLabel?(parked?' Parked. Use Select to start scanning.':' Park.'):''),{parkingLabel});}
     return speak(text);
   }
   function announceChoiceValue(text){return choiceActive?choiceScanner.announce(text):speak(text);}
   function restartScan(){
     clearInterval(autoTimer);autoTimer=null;
     if(isChoiceMenu()&&!RT.castleFiles.isOpen()){
-      if(!choiceActive)syncChoiceMenu();
+      if(!choiceActive||choiceContext!==(screen||stage)||choiceItems!==choices)syncChoiceMenu();
       return;
     }
     if(choiceActive)syncChoiceMenu();
-    if(!RT.castleFiles.isOpen()&&auto()&&choices.length)autoTimer=setInterval(()=>{if(!spaceDown&&!enterDown)step(1);},interval());
+    if(!RT.castleFiles.isOpen()&&auto()&&choices.length)autoTimer=setInterval(()=>{
+      if(!spaceDown&&!enterDown&&(!G.tapPlay()||window.NarbeSwitchInput.isNeutral()))step(1);
+    },interval());
   }
   function focus(){
     if(screen==='story'&&storyBeat){$('skipStory').classList.toggle('scanFocus',scan>=0);return;}
@@ -121,12 +153,12 @@ RT.ui = (function () {
     $('panelNote').textContent=note;$('panelList').className=screen==='ammo'?'ammoGrid':'';$('panelList').style.setProperty('--ammo-columns',Math.max(2,items.filter(it=>it.art).length));
     $('meterArea').hidden=overlay||!(stage==='range'||stage==='aim');
     $('modeLabel').textContent=aimLabel()+' · '+(G.save.endlessBolts?'Unlimited shots':'Limited shots');
-    $('controlHint').textContent=auto()?'Auto scan · Enter = choose · hold Enter = pause':'Tap Space = next · hold Space = back · Enter = choose';
+    $('controlHint').textContent=controlHint();
     syncChoiceMenu(scanOptions);focus();restartScan();
   }
   function centerMenuRows(){
     const holder=$('panelList'),count=holder.children.length;let columns=Number(holder.style.getPropertyValue('--menu-columns'))||3;
-    if(['welcome','pause','help','editorWarning'].includes(screen))columns=1;
+    if(['welcome','pause','help','editorWarning','exportWarning'].includes(screen))columns=1;
     if(['kingdom','story','resetCampaign','resetCampaigns'].includes(screen))columns=1;
     if(screen==='settings')columns=innerWidth<500?2:4;
     if(screen==='levels')columns=innerWidth<700?(innerHeight<650?2:1):3;
@@ -146,7 +178,7 @@ RT.ui = (function () {
     $('overlay').hidden=true;$('shotbar').hidden=true;$('hud').hidden=false;$('btnPause').hidden=false;
     $('minimap').hidden=true;$('ammoPicker').hidden=stage!=='ammo';$('targetLayer').hidden=stage!=='target';$('targetStatus').hidden=stage!=='target';$('btnChangeAmmo').hidden=stage!=='target';$('manualControls').hidden=stage!=='manual';
     $('modeLabel').textContent=aimLabel()+' · '+(G.save.endlessBolts?'Unlimited shots':'Limited shots');
-    $('controlHint').textContent=auto()?'Auto scan · Enter = choose · hold Enter = pause':'Space = next · Enter = choose · hold Space = back';
+    $('controlHint').textContent=controlHint();
   }
   function paintAmmo(a,i,list){G.setLoadedAmmo(a);ammoCursor=i;$('ammoIcon').innerHTML=ammoArt(a.id);$('ammoName').textContent=a.name;$('ammoDescription').textContent=ammoCopy[a.id][1];$('ammoCount').textContent=(G.save.endlessBolts?'Unlimited shots':G.ammoRemaining(a)+' shots left')+' · '+(i+1)+' / '+list.length;$('ammoSelect').setAttribute('aria-label','Choose '+a.name+'. '+ammoCopy[a.id][1]);}
   function ammoMenu(){
@@ -154,7 +186,10 @@ RT.ui = (function () {
     const list=G.availableAmmo().filter(a=>G.ammoRemaining(a)>0);ammoCursor=Math.max(0,Math.min(ammoCursor,list.length-1));
     choices=list.map((a,i)=>({label:a.name,sub:ammoCopy[a.id][1]+(G.save.endlessBolts?' Unlimited shots.':' '+G.ammoRemaining(a)+' shots left.'),element:$('ammoSelect'),preview:()=>paintAmmo(a,i,list),action:()=>{ammo=a;targets=[];targetCursor=0;G.setAimMode(easyAim()?'easy':'sweep');range=50;yaw=0;if(easyAim())targetMenu();else manualMenu();}}));
     choices.push(zoomChoice(),{...pauseChoice(),element:$('btnPause')});scan=-1;paintAmmo(list[ammoCursor],ammoCursor,list);focus();restartScan();
-    speak((G.boltsUsed===0?RT.levelBrief.instructions(G.currentLevel())+' ':'')+(G.boltsUsed===0&&RT.levelBrief.facts(G.currentLevel()).crates?'Shoot an ammo crate to unlock its projectile. ':'')+'Choose ammunition. '+list[ammoCursor].name+'. Space changes ammo. Enter chooses it.');
+    $('ammoSelect').querySelector('small').textContent='Select or tap to choose';
+    $('ammoPicker').querySelector('p').textContent=auto()?'Auto Scan':'Scan to change ammo';
+    announceMenu((G.boltsUsed===0?RT.levelBrief.instructions(G.currentLevel())+' ':'')+(G.boltsUsed===0&&RT.levelBrief.facts(G.currentLevel()).crates?'Shoot an ammo crate to unlock its projectile. ':'')+'Choose ammunition. '+list[ammoCursor].name+
+      '. Scan for ammunition, zoom or pause. Select to choose.');
   }
   function hitPhrase(trace){const h=trace?.hit;return h?.type==='block'?'Hits the '+h.block.mat.name:h?.type==='ground'?'Lands on the ground':'Flies past the castle';}
   let aimCueAt=-Infinity,aimCueState={kind:'silent',distance:Infinity};
@@ -215,20 +250,27 @@ RT.ui = (function () {
     fieldView('target');if(!targets.length)targets=buildTargets();targetCursor=Math.min(targetCursor,targets.length-1);
     if(!targets.length){ammoMenu();speak('Try a different projectile to reach the remaining targets.');return;}
     const pins=$('targetPins');pins.replaceChildren();$('targetLines').replaceChildren();
-    choices=targets.map((t,i)=>{const pin=document.createElement('button');pin.type='button';pin.className='targetSceneChoice';pin.textContent='Fire · Target '+(i+1);pin.setAttribute('aria-label','Fire '+ammo.name+' at target '+(i+1)+'. '+t.spokenLabel);pin.onclick=()=>choose(i);pins.append(pin);return{label:'Target '+(i+1)+'. '+t.label,spokenLabel:'Target '+(i+1)+'. '+t.spokenLabel,sub:'Enter to fire.',element:pin,preview:()=>{targetCursor=i;selected=t;setPreview(t.p);G.focusTargetScene(t.point);$('targetName').textContent='Target '+(i+1)+' / '+targets.length+' · '+t.label;positionTargets();},action:()=>{selected=t;targetCursor=i;fire();}};});
+    choices=targets.map((t,i)=>{const pin=document.createElement('button');pin.type='button';pin.className='targetSceneChoice';pin.textContent='Fire · Target '+(i+1);pin.setAttribute('aria-label','Fire '+ammo.name+' at target '+(i+1)+'. '+t.spokenLabel);pin.onclick=()=>choose(i);pins.append(pin);return{label:'Target '+(i+1)+'. '+t.label,spokenLabel:'Target '+(i+1)+'. '+t.spokenLabel,sub:'Select to fire.',element:pin,preview:()=>{targetCursor=i;selected=t;setPreview(t.p);G.focusTargetScene(t.point);$('targetName').textContent='Target '+(i+1)+' / '+targets.length+' · '+t.label;positionTargets();},action:()=>{selected=t;targetCursor=i;fire();}};});
     choices.push(zoomChoice(),{...pauseChoice(),element:$('btnPause')},{label:'Change ammunition',element:$('btnChangeAmmo'),action:ammoMenu});scan=-1;choices[targetCursor].preview();focus();positionTargets();restartScan();
-    speak('Easy aim. '+choiceSpeech(choices[targetCursor])+'. '+(auto()?'The camera changes targets automatically. Enter fires.':'Space changes the camera view. Enter fires. No hold needed.'));
+    $('targetStatus').querySelector('span').textContent='Scan for targets · Select a target to fire';
+    announceMenu('Easy aim. '+choiceSpeech(choices[targetCursor])+'. Scan for a target. Select the target to fire.');
   }
   function positionTargets(){if(screen||stage!=='target')return;[...$('targetPins').children].forEach((b,i)=>b.hidden=i!==targetCursor);}
   function manualMenu(){
+    if(G.tapPlay())range=0;
     fieldView('manual');aimHeld=charging=false;selected=null;choices=[];scan=-1;restartScan();G.setAimMode('sweep');setPreview({yawRad:yaw*Math.PI/180,rangePct:range});paintCharge();
-    $('controlHint').textContent='Space: aim · Enter: charge / release · Hold Enter: Pause, ammo & zoom';
-    speak('Hold Space to aim. Each press reverses direction. Hold Enter to charge, then release to fire. You can hold Space and Enter together to aim while charging. Keep holding Enter for pause, ammunition and zoom controls.'+(G.save.aimSounds?' Aim sounds: ticks get faster near an objective. A double chime means the shot hits it.':''));
+    $('controlHint').textContent=manualHint();
+    if(G.tapPlay()){
+      speak(tapInstructions());
+      return;
+    }
+    const {scan,select}=window.NarbeSwitchInput.hints();
+    speak('Hold ' + scan + ' to aim. Each press reverses direction. Hold ' + select + ' to charge, then release to fire. You can hold ' + scan + ' and ' + select + ' together to aim while charging. Keep holding ' + select + ' for pause, ammunition and zoom controls.'+(G.save.aimSounds?' Aim sounds: ticks get faster near an objective. A double chime means the shot hits it.':''));
   }
-  function paintCharge(){G.CAM.chargeAiming=charging&&enterDown&&pointerCharge===null&&stage==='manual'&&!screen;const shown=range;$('chargeFill').style.strokeDasharray=shown+' 100';$('chargeTrack').setAttribute('aria-valuenow',Math.round(shown));$('chargeLabel').textContent=charging?Math.round(range)+'%':pointerLocation?(pointerSolution?.reachable?(pointerSolution.blocked?'Obstructed':charging?'Charging':'Ready'):'Out of reach'):Math.round(range)+'%';$('manualControls').classList.toggle('charging',charging);}
+  function paintCharge(){G.CAM.chargeAiming=charging&&(enterDown||G.tapPlay())&&pointerCharge===null&&stage==='manual'&&!screen;const shown=range;$('chargeFill').style.strokeDasharray=shown+' 100';$('chargeTrack').setAttribute('aria-valuenow',Math.round(shown));$('chargeLabel').textContent=charging?Math.round(range)+'%':pointerLocation?(pointerSolution?.reachable?(pointerSolution.blocked?'Obstructed':charging?'Charging':'Ready'):'Out of reach'):Math.round(range)+'%';$('manualControls').classList.toggle('charging',charging);}
   function positionCharge(){if(screen||stage!=='manual'||!preview)return;const p=G.projectTarget(preview.points[preview.points.length-1]),r=$('cvWrap').getBoundingClientRect();$('manualControls').style.left=(pointerLocation?pointerLocation.x-r.left:U.clamp((p.x+1)*r.width/2,50,r.width-50))+'px';$('manualControls').style.top=(pointerLocation?pointerLocation.y-r.top:U.clamp((1-p.y)*r.height/2,50,r.height-50))+'px';}
   function startAim(){if(stage!=='manual'||screen||!canAct()||aimHeld)return;G.beginAimView();clearPointerTarget();aimDir*=-1;aimHeld=true;sound('hover');paintCharge();}
-  function startCharge(pointer=false){if(stage!=='manual'||screen||!canAct()||charging)return;G.beginAimView();charging=true;if(pointer)pointerSolution=null;else clearPointerTarget();range=0;paintCharge();setPreview({yawRad:yaw*Math.PI/180,rangePct:range});}
+  function startCharge(pointer=false){if(stage!=='manual'||screen||!canAct()||charging)return;G.beginAimView();charging=true;if(pointer)pointerSolution=null;else clearPointerTarget();powerCycle?.reset();range=0;paintCharge();setPreview({yawRad:yaw*Math.PI/180,rangePct:range});}
   function finishCharge(){if(!charging)return;charging=false;paintCharge();if(stage==='manual'&&!screen&&canAct())fire();}
   function fire(){if(!canAct())return;const p=selected?.p||{yawRad:yaw*Math.PI/180,rangePct:range};const aimed=pointerSolution?.reachable?pointerSolution:p;G.fire(ammo,aimed.yawRad,aimed.rangePct,aimed.elevation);previousBolts=G.boltsUsed;stage='flight';screen='';moving=false;flightMenu();speak('Shot fired.');}
   function flightMenu(){fieldView('flight');choices=[{...pauseChoice(),element:$('btnPause')}];scan=-1;focus();restartScan();}
@@ -236,7 +278,7 @@ RT.ui = (function () {
   function changeZoom(amount){G.zoomView(amount);const percent=zoomReadout();announceChoiceValue('View '+percent+' percent.');if(stage==='manual'&&pointerLocation){pointerSolution=null;positionCharge();}}
   function openZoom(){if(!['ammo','manual','target'].includes(stage))return;zoomReturn=stage;clearHeld();G.openMenu();screen='';stage='zoom';lastPresentation=null;document.body.dataset.screen='zoom';$('overlay').hidden=true;for(const id of ['ammoPicker','targetLayer','targetStatus','manualControls','btnPause','btnZoom','btnChangeAmmo'])$(id).hidden=true;$('zoomControls').hidden=false;
     choices=[{label:'Zoom in',element:$('zoomIn'),action:()=>changeZoom(.14)},{label:'Zoom out',element:$('zoomOut'),action:()=>changeZoom(-.14)},{label:'Ballista view',element:$('zoomBallista'),action:()=>{G.showView('ballista');announceChoiceValue('Ballista view.');}},{label:'Aim view',element:$('zoomAim'),action:()=>{G.showView('aim');announceChoiceValue('Aim view.');}},{label:'Back',element:$('zoomBack'),action:()=>{G.closeMenu();if(zoomReturn==='ammo')ammoMenu();else if(zoomReturn==='target')targetMenu();else manualMenu();}}];
-    choices.forEach((c,i)=>c.element.onclick=()=>choose(i));scan=-1;syncChoiceMenu();focus();restartScan();zoomReadout();$('controlHint').textContent='Space: next camera option · Enter: choose';announceMenu('Camera controls. Space changes option. Enter selects.');
+    choices.forEach((c,i)=>c.element.onclick=()=>choose(i));scan=-1;syncChoiceMenu();focus();restartScan();zoomReadout();$('controlHint').textContent=controlHint();announceMenu('Camera controls. Scan for an option. Select to choose.');
   }
   function openMenu(name){if(stage==='explore'){clearHeld();leaveExplore(false);return;}if(G.CAM.phase==='ATTRACT')return;moving=false;aimHeld=charging=false;clearHeld();settingReturn=started?'pause':'welcome';if(G.CAM.phase!=='MENU')G.openMenu();screen=name;menu();}
   function resume(){G.closeMenu();screen='';if(!started){started=true;ammoMenu();}else if(stage==='flight')flightMenu();else if(stage==='ammo')ammoMenu();else {G.setAimMode(easyAim()?'easy':'sweep');if(easyAim())targetMenu();else manualMenu();}}
@@ -251,21 +293,45 @@ RT.ui = (function () {
   function exploreKingdom(){exploreReturn={stage,screen};fieldView('explore');$('btnPause').hidden=true;$('exploreControls').hidden=false;G.openMenu();G.setExploring(true);exploreIndex=0;
     const view=()=>{$('exploreView').textContent=G.exploreView(exploreIndex);};view();
     const playLabel=exploreReturn.screen==='pause'?'Continue':'Play';$('explorePlay').textContent=playLabel;
-    choices=[{label:'Next view',element:$('exploreNext'),action:()=>{exploreIndex=(exploreIndex+1)%5;view();speak($('exploreView').textContent);}},{label:playLabel,element:$('explorePlay'),action:()=>leaveExplore(true)},{label:'Back',element:$('exploreBack'),action:()=>leaveExplore(false)}];scan=-1;focus();restartScan();speak('Explore '+G.currentLevel().name+'. Watch the guards follow their patrol routes. Choose Next view, '+playLabel+', or Back.');
+    choices=[{label:'Next view',element:$('exploreNext'),action:()=>{exploreIndex=(exploreIndex+1)%5;view();speak($('exploreView').textContent);}},{label:playLabel,element:$('explorePlay'),action:()=>leaveExplore(true)},{label:'Back',element:$('exploreBack'),action:()=>leaveExplore(false)}];scan=-1;focus();restartScan();announceMenu('Explore '+G.currentLevel().name+'. Watch the guards follow their patrol routes. Choose Next view, '+playLabel+', or Back.');
+  }
+  function cancelWarning(){
+    screen=screen==='exportWarning'||editorCastleId||editorCampaignId?'kingdom':'settings';
+    menu();
+  }
+  function exportWarning(){screen='exportWarning';menu();}
+  function confirmExport(){
+    cancelWarning();
+    try{
+      if(kingdom.custom)RT.customCampaigns.download(RT.customCampaigns.list().find(c=>c.id===kingdom.id));
+      else RT.courses.download([kingdom.level]);
+      speak('JSON download requested.');
+    }catch(e){speak(e.message);}
   }
   function menu(scanOptions={}){
     storyBeat=null;$('skipStory').hidden=true;$('panelList').hidden=false;
-    const on=v=>v?'On':'Off';let title='',hint='',spoken=null,storyScene=false,items=[],note='Tap Space = next · hold Space = back · Enter = choose';
+    const on=v=>v?'On':'Off';let title='',hint='',spoken=null,storyScene=false,items=[],note=controlHint();
     if(screen==='settings'){
       title='Settings';hint='Controls, sound and display.';
       const v=U.vm(),s=U.sm();
-      items=[{label:'Back',action:()=>{screen=settingReturn;menu();}},setting('Text to speech',on(v?.getSettings().ttsEnabled),()=>v?.toggleTTS()),setting('Voice',v?.getVoiceDisplayName(v?.getCurrentVoice())||'System voice',()=>v?.cycleVoice()),setting('Shot limit',G.save.endlessBolts?'Unlimited shots':'Limited shots',()=>G.setEndlessBolts(!G.save.endlessBolts)),setting('Easy aim',G.save.easyAim?'On — choose key targets':auto()?'Auto scan uses key targets':'Off — hold to aim and charge',()=>{G.setEasyAim(!G.save.easyAim);targets=[];}),setting('Aim sounds',G.save.aimSounds?'On — near: ticks; on target: chime':'Off — sound guide for manual aim',()=>{G.setAimSounds(!G.save.aimSounds);aimCueAt=-Infinity;}),setting('Auto scan',auto()?'On — highlights advance automatically':'Off — Space moves the highlight',()=>s?.toggleAutoScan()),setting('Scan speed',(interval()/1000)+' seconds',()=>s?.cycleScanSpeed()),setting('Camera movement',G.steadyCameraOn()?'Reduced — fixed view, no shake':'Follow shots and collapses',()=>G.setSteadyCamera(!G.steadyCameraOn())),setting('Color theme',G.getTheme(),()=>{const ts=['storybook','dark','light','contrast'];G.setTheme(ts[(ts.indexOf(G.getTheme())+1)%ts.length]);}),setting('Graphics quality',hubGraphics.label().replace('Graphics quality: ',''),()=>hubGraphics.cycle()),setting('Visual effects',({full:'Full — sparks, dust and debris',gentle:'Gentle — fewer particles',minimal:'Minimal — no particles'})[RT.effects.getIntensity()],()=>{const modes=['full','gentle','minimal'];RT.effects.setIntensity(modes[(modes.indexOf(RT.effects.getIntensity())+1)%3]);}),setting('Sound effects',on(RT.audio?.isEnabled()),()=>RT.audio?.setEnabled(!RT.audio.isEnabled())),setting('Music',on(RT.audio?.isMusicEnabled()),()=>RT.audio?.setMusicEnabled(!RT.audio.isMusicEnabled())),{label:'Castle Workshop',sub:'Build and edit castles',action:()=>{editorCastleId=null;editorCampaignId=null;screen='editorWarning';menu();}},{label:'Reset all campaigns',sub:'Clear campaign progress and scores',action:()=>{screen='resetCampaigns';menu();}}];
+      items=[{label:'Back',action:()=>{screen=settingReturn;menu();}},setting('Text to speech',on(v?.getSettings().ttsEnabled),()=>v?.toggleTTS()),setting('Voice',v?.getVoiceDisplayName(v?.getCurrentVoice())||'System voice',()=>v?.cycleVoice()),setting('Shot limit',G.save.endlessBolts?'Unlimited shots':'Limited shots',()=>G.setEndlessBolts(!G.save.endlessBolts)),setting('Easy aim',easyLabel(),()=>{G.setEasyAim(!G.save.easyAim);targets=[];}),setting('Aim sounds',G.save.aimSounds?'On — near: ticks; on target: chime':'Off — sound guide for manual aim',()=>{G.setAimSounds(!G.save.aimSounds);aimCueAt=-Infinity;}),setting('Auto scan',auto()?'On — highlights advance automatically':'Off — Scan moves the highlight',()=>s?.toggleAutoScan({refresh:()=>menu({preserve:true})})),setting('Scan speed',(interval()/1000)+' seconds',()=>s?.cycleScanSpeed()),setting('Camera movement',G.steadyCameraOn()?'Reduced — fixed view, no shake':'Follow shots and collapses',()=>G.setSteadyCamera(!G.steadyCameraOn())),setting('Color theme',G.getTheme(),()=>{const ts=['storybook','dark','light','contrast'];G.setTheme(ts[(ts.indexOf(G.getTheme())+1)%ts.length]);}),setting('Graphics quality',hubGraphics.label().replace('Graphics quality: ',''),()=>hubGraphics.cycle()),setting('Visual effects',({full:'Full — sparks, dust and debris',gentle:'Gentle — fewer particles',minimal:'Minimal — no particles'})[RT.effects.getIntensity()],()=>{const modes=['full','gentle','minimal'];RT.effects.setIntensity(modes[(modes.indexOf(RT.effects.getIntensity())+1)%3]);}),setting('Sound effects',on(RT.audio?.isEnabled()),()=>RT.audio?.setEnabled(!RT.audio.isEnabled())),setting('Music',on(RT.audio?.isMusicEnabled()),()=>RT.audio?.setMusicEnabled(!RT.audio.isMusicEnabled())),{label:'Castle Workshop',sub:'Build and edit castles',action:()=>{editorCastleId=null;editorCampaignId=null;screen='editorWarning';menu();}},{label:'Reset all campaigns',sub:'Clear campaign progress and scores',action:()=>{screen='resetCampaigns';menu();}}];
     }else if(screen==='help'){
-      title='How to play';hint='Space cycles ammo; Enter chooses it. Then Space cycles the numbered areas; Enter fires. You can also tap an area on the castle. Pause and Change ammo follow the targets in the scan. Defeat every guard to clear a campaign castle.';
-      hint='Choose ammo with Space and Enter. Easy aim: Space selects a key area and Enter fires, with no hold needed. Auto Scan moves the highlight for you. With both off, hold Space to aim and Enter to charge, then release to fire. Mouse: move to aim, keep aiming while holding click to charge, and release to fire.';note=started?RT.levelBrief.summary(G.currentLevel()):'Easy aim and Auto Scan are in Settings. Auto Scan always provides targets for one-switch play.';if(started)spoken='How to play. '+hint+' '+RT.levelBrief.instructions(G.currentLevel());
+      title='How to play';
+      hint=G.tapPlay()?(easyAim()?'Scan for ammunition and select it. Easy aim shows target choices. Select a target to fire. Zoom, Pause and Change ammunition are available in the scan.':'Choose ammunition. '+tapInstructions()):'Scan for ammunition and select it. Easy aim offers key areas. Select a target to fire. With Auto Scan, the highlight moves for you. With both off, hold ' + window.NarbeSwitchInput.label('scan') + ' to aim and ' + window.NarbeSwitchInput.label('select') + ' to charge, then release to fire. Mouse: move to aim, keep aiming while holding click to charge, and release to fire.';note=started?RT.levelBrief.summary(G.currentLevel()):'Easy aim and Auto Scan are in Settings. Auto Scan always provides targets for one-switch play.';if(started)spoken='How to play. '+hint+' '+RT.levelBrief.instructions(G.currentLevel());
       items=[{label:'Back',action:()=>{screen=settingReturn;menu();}}];
     }else if(screen==='editorWarning'){
-      title='Castle Workshop · mouse and keyboard needed';hint='Mouse and keyboard required. Switch scanning will not work inside the editor. Cancel stays in the game.';items=[{label:'Cancel',action:()=>{screen=editorCastleId||editorCampaignId?'kingdom':'settings';menu();}},{label:'Open Castle Workshop',sub:'Mouse and keyboard needed',action:()=>{window.location.href='editor.html'+(editorCampaignId?'?campaign='+encodeURIComponent(editorCampaignId):editorCastleId?'?castle='+encodeURIComponent(editorCastleId):'');}}];
+      title='Castle Workshop · mouse and keyboard needed';
+      hint='Switch scanning will stop in the Castle Workshop. You may need help to return to Ballista.';
+      items=[{label:'Cancel',action:cancelWarning},{label:'Open Castle Workshop',sub:'Mouse and keyboard needed',action:()=>{
+        if(screen!=='editorWarning')return;
+        const destination='editor.html'+(editorCampaignId?'?campaign='+encodeURIComponent(editorCampaignId):editorCastleId?'?castle='+encodeURIComponent(editorCastleId):'');
+        cancelWarning();
+        window.location.href=destination;
+      }}];
+    }else if(screen==='exportWarning'){
+      title=kingdom.custom?'Export campaign JSON':'Export castle JSON';
+      hint='This download may open a Save As dialog. Switch scanning stops there. You may need help to return to Ballista.';
+      items=[{label:'Cancel',action:cancelWarning},{label:'Download JSON',action:confirmExport}];
     }else if(screen==='resetCampaign'){
       title='Restart '+kingdom.name+'?';hint='Clear this campaign’s levels, scores, stars and collected ammo. Start again at level 1 with Boulder only. Other campaigns keep their progress. This cannot be undone.';
       items=[{label:'Cancel',action:()=>{screen='kingdom';menu();}},{label:'Restart progress',action:()=>{clearHeld();if(!G.resetKingdomProgress(kingdom.id))return;campaignEntry=true;storyPage=0;loadKingdom();G.openMenu();G.exploreView(0);stage='kingdom';screen='kingdom';menu();speak(kingdom.name+' progress reset. Choose Start campaign to begin.');}}];
@@ -286,15 +352,15 @@ RT.ui = (function () {
       const level=G.currentLevel(),p=kingdom.level?null:G.kingdomProgress(kingdom.id),finished=p&&p.next===kingdom.levels.length;
       title=kingdom.name;hint='';
       items=[{label:campaignEntry&&!kingdom.level?(p.next>0&&!finished?'Continue campaign':'Start campaign'):'Start level',className:'primary',action:()=>{if(campaignEntry&&!kingdom.level&&!(p.next>0&&!finished)){G.startKingdom(kingdom.id,true);G.openMenu();G.exploreView(0);}beginStory();}},{label:'Explore',action:exploreKingdom},{label:'Back',action:()=>{screen=kingdomSource;menu({restoreId:kingdomBackId});}}];
-      if(kingdom.level)items.splice(items.length-1,0,{label:'Export JSON',action:()=>{try{RT.courses.download([kingdom.level]);speak('Castle JSON downloaded. Keep it locally or upload it to your own storage.');}catch(error){speak(error.message);}}},{label:'Edit in Workshop',action:()=>{editorCastleId=kingdom.id;editorCampaignId=null;screen='editorWarning';menu();}});
-      if(kingdom.custom)items.splice(items.length-1,0,{label:'Export campaign JSON',action:()=>{try{RT.customCampaigns.download(RT.customCampaigns.list().find(c=>c.id===kingdom.id));speak('Campaign JSON downloaded.');}catch(e){speak(e.message);}}},{label:'Edit campaign',action:()=>{editorCastleId=null;editorCampaignId=kingdom.id;screen='editorWarning';menu();}});
+      if(kingdom.level)items.splice(items.length-1,0,{label:'Export JSON',action:exportWarning},{label:'Edit in Workshop',action:()=>{editorCastleId=kingdom.id;editorCampaignId=null;screen='editorWarning';menu();}});
+      if(kingdom.custom)items.splice(items.length-1,0,{label:'Export campaign JSON',action:exportWarning},{label:'Edit campaign',action:()=>{editorCastleId=null;editorCampaignId=kingdom.id;screen='editorWarning';menu();}});
       if(campaignEntry&&!kingdom.level&&(p.next>0||p.cleared>0||p.ammo.length>1||Object.keys(p.results).length))items.splice(items.length-1,0,{label:'Restart progress',action:()=>{screen='resetCampaign';menu();}});
     }else if(screen==='story'){
       const level=G.currentLevel();title=level.name;storyScene=true;
       let dialogue=kingdom.level?(level.story||'The castle is ahead. Here is your mission.'):(level.order===0?'I’m '+RT.courses.narrator(level.narrator).name+', your guide. '+kingdom.story:level.story);
       dialogue+=' '+RT.levelBrief.instructions(level);
       const chunks=[];let remaining=dialogue.trim();while(remaining){let end=remaining.length;if(end>240){const sample=remaining.slice(0,241),sentences=[...sample.matchAll(/[.!?](?=\s)/g)];end=sentences.length?sentences[sentences.length-1].index+1:sample.lastIndexOf(' ');if(end<=0)end=240;}chunks.push(remaining.slice(0,end));remaining=remaining.slice(end).trim();}storyChunks=chunks;storyPage=0;hint=chunks[0];spoken=RT.courses.narrator(level.narrator).name+'. '+hint;
-      items=[{label:'Play level',className:'primary',action:playKingdom},{label:'Back',action:()=>{screen='kingdom';menu();}}];note='Space = next · Enter = choose · Play whenever you’re ready';
+      items=[{label:'Play level',className:'primary',action:playKingdom},{label:'Back',action:()=>{screen='kingdom';menu();}}];note=controlHint();
     }else if(screen==='rescueFailed'){
       title='Protected character hit';hint='Try again. Keep shield-marked friends clear of shots, fire and falling blocks.';items=[{label:'Restart castle',className:'primary',action:()=>{G.retryLevel();ammoMenu();}},{label:'Exit',action:exit}];
     }else if(screen==='results'){
@@ -321,11 +387,73 @@ RT.ui = (function () {
     for(const b of G.targetableBlocks()){ctx.fillStyle=color(b.crown?'crown':'stone');ctx.strokeStyle=color('ink');ctx.lineWidth=2;ctx.fillRect(px(b.x)-5,py(b.z)-5,10,10);ctx.strokeRect(px(b.x)-5,py(b.z)-5,10,10);}
     if(preview){const p=preview.points[preview.points.length-1];const x=px(p.x),y=py(p.z);ctx.strokeStyle=color('accent');ctx.lineWidth=4;ctx.beginPath();ctx.arc(x,y,12,0,Math.PI*2);ctx.moveTo(x-19,y);ctx.lineTo(x+19,y);ctx.moveTo(x,y-19);ctx.lineTo(x,y+19);ctx.stroke();}ctx.fillStyle=color('text');ctx.font='bold 15px Segoe UI';ctx.fillText('CASTLE MAP',14,24);
   }
-  function clearHeld(){choiceSpaceBraking=choiceSpaceCancelled=false;choiceScanner?.cancelInput();cancelPointer();clearTimeout(holdTimer);clearTimeout(spaceHoldTimer);clearInterval(reverseTimer);spaceDown=enterDown=longSpace=longEnter=false;aimHeld=charging=false;paintCharge();$('holdProgress').hidden=true;restartScan();}
-  function keyDown(e){if(RT.castleFiles.isOpen())return;if(!['Space','Enter','NumpadEnter'].includes(e.code))return;e.preventDefault();if(e.repeat)return;try{RT.audio?.resume();RT.audio?.musicResume();}catch{}if(G.CAM.phase==='ATTRACT')return;
+  function clearHeld(){choiceSpaceBraking=choiceSpaceCancelled=false;choiceScanner?.cancelInput();cancelPointer();clearTimeout(holdTimer);clearTimeout(spaceHoldTimer);clearInterval(reverseTimer);spaceDown=enterDown=longSpace=longEnter=false;aimHeld=charging=false;if(!screen&&stage==='manual'&&G.tapPlay()){range=0;$('controlHint').textContent=manualHint();}paintCharge();$('holdProgress').hidden=true;restartScan();}
+  function keyDown(e){
+    if(RT.castleFiles.isOpen())return;
+    if((screen==='editorWarning'||screen==='exportWarning')&&['Escape','BrowserBack','Backspace'].includes(e.code)){
+      e.preventDefault();e.stopPropagation();
+      if(!e.repeat){clearHeld();cancelWarning();}
+      return;
+    }
+    if(!['Space','Enter','NumpadEnter'].includes(e.code))return;e.preventDefault();if(e.repeat)return;try{RT.audio?.resume();RT.audio?.musicResume();}catch{}if(G.CAM.phase==='ATTRACT')return;
     if(e.code==='Space'){if(spaceDown)return;spaceDown=true;clearInterval(autoTimer);if(stage==='manual'&&!screen){startAim();return;}if(choiceActive){choiceSpaceBraking=choiceScanner.brakePress();if(choiceSpaceBraking)return;choiceScanner.setInputHeld(true);}spaceHoldTimer=setTimeout(()=>{longSpace=true;step(-1);reverseTimer=setInterval(()=>step(-1),interval());},D.CFG.SPACE_HOLD_MS);}
     else{if(enterDown)return;enterDown=true;heldAt=performance.now();beepAt=0;pauseHoldMs=stage==='manual'&&!screen?7000:5000;clearInterval(autoTimer);if(choiceActive)choiceScanner.setInputHeld(true);if(stage==='manual'&&!screen)startCharge();holdTimer=setTimeout(()=>{longEnter=true;$('holdProgress').hidden=true;openMenu(started?'pause':'welcome');},pauseHoldMs);}}
   function keyUp(e){if(RT.castleFiles.isOpen())return;if(!['Space','Enter','NumpadEnter'].includes(e.code))return;e.preventDefault();if(e.code==='Space'){clearTimeout(spaceHoldTimer);clearInterval(reverseTimer);if(!spaceDown)return;spaceDown=false;if(choiceSpaceBraking){choiceScanner.brakeRelease();choiceSpaceBraking=false;}else if(stage==='manual'&&!screen){aimHeld=false;paintCharge();}else if(!longSpace&&!choiceSpaceCancelled)step(1);choiceSpaceCancelled=false;longSpace=false;if(choiceActive)choiceScanner.setInputHeld(enterDown);}else{clearTimeout(holdTimer);if(!enterDown)return;enterDown=false;$('holdProgress').hidden=true;if(!longEnter){if(stage==='manual'&&!screen)finishCharge();else if(choiceActive)choiceScanner.select();else choose(scan);}longEnter=false;if(choiceActive)choiceScanner.setInputHeld(spaceDown&&!choiceSpaceBraking);}restartScan();}
+  // Manual aim, flight and timed narration keep their live input paths.
+  window.NarbeGameTap={
+    active:()=>G.tapPlay()&&!choiceActive&&!RT.castleFiles.isOpen()&&
+      ((!screen&&stage==='manual')||(choices.length>0&&
+        ((!screen&&['ammo','target','flight','explore'].includes(stage))||(screen==='story'&&!!storyBeat)))),
+    identity:()=>[G.levelIx,G.boltsUsed,stage,screen,scan,charging].join(':')
+  };
+  const powerCycle=window.NarbeShot?.cycle();
+  const shot=window.NarbeShot?.create({
+    highlight(item,state={},value){
+      if(stage!=='manual'||screen)return;
+      $('btnPause').classList.toggle('scanFocus',item?.id==='pause');
+      $('controlHint').textContent=state.parked?'Parked':!item?manualHint():
+        [item.label,value,state.braked?'Scan paused':''].filter(Boolean).join(' · ');
+    },
+    active:()=>stage==='manual'&&!screen&&window.NarbeGameTap.active()&&canAct()&&pointerCharge===null&&!pointerAim&&!cameraDrag,
+    label:()=>charging?'Fire':'Charge',
+    directions:()=>charging?['Less power','More power']:['Aim left','Aim right'],
+    adjust(delta){
+      clearPointerTarget();
+      if(charging) range=U.clamp(range+delta*5,0,100);
+      else {
+        const half=D.yawLimit(G.currentLevel())*180/Math.PI;
+        yaw=U.clamp(yaw+delta,-half,half);
+      }
+      paintCharge();
+      setPreview({yawRad:yaw*Math.PI/180,rangePct:range});
+      if(charging)return Math.round(range)+' percent';
+      const degrees=Math.abs(Math.round(yaw));
+      return degrees?degrees+(degrees===1?' degree ':' degrees ')+(yaw<0?'left':'right'):'Straight ahead';
+    },
+    speak,pause:()=>openMenu('pause')
+  });
+  window.addEventListener('narbe-tap-action',({detail})=>{
+    if(!window.NarbeGameTap.active())return;
+    RT.audio?.resume(); RT.audio?.musicResume();
+    if(stage==='manual'&&!screen){
+      if(detail.code!=='Enter'||!canAct()||pointerCharge!==null||pointerAim||cameraDrag)return;
+      if(charging)finishCharge();
+      else{
+        aimHeld=false;
+        startCharge();
+        $('controlHint').textContent=manualHint();
+        speak(window.NarbeShot?.incremental()?'Choose More power, Less power or Fire.':'Select again to fire.');
+      }
+      return;
+    }
+    if(detail.code==='Space')step(1);
+    else if(detail.code==='Enter')choose(scan);
+    restartScan();
+  });
+  window.addEventListener('narbe-tap-freeze',({detail})=>{
+    if(!window.NarbeGameTap.active())return;
+    if(detail.frozen)clearInterval(autoTimer);else restartScan();
+  });
   function revealStoryOptions(){if(screen!=='story')return;storyBeat=null;U.vm()?.cancel?.();choices=storyChoices;scan=-1;$('panelSub').hidden=false;$('panelList').hidden=false;$('skipStory').hidden=true;$('skipStory').classList.remove('scanFocus');syncChoiceMenu();focus();restartScan();announceMenu('Play level or Back.');}
   function speakStoryChunk(){
     const text=storyChunks[storyPage],bubble=$('panelSub');bubble.textContent=text;bubble.hidden=false;
@@ -360,20 +488,27 @@ RT.ui = (function () {
     if(next!==phase){const old=phase;phase=next;if(next==='RESCUE_FAILED'){screen='rescueFailed';stage='rescueFailed';menu();}else if(next==='AIM'&&old==='ATTRACT'){G.openMenu();screen='welcome';menu();const requestedCampaign=RT.campaigns.find(new URLSearchParams(location.search).get('campaign'));if(requestedCampaign?.custom)selectKingdom(requestedCampaign,'customCampaigns');const testId=new URLSearchParams(location.search).get('castle');const custom=RT.courses.list().find(c=>c.id===testId);if(custom){selectKingdom(custom,'custom');}}else if(next==='AIM'&&stage==='flight'){ammoMenu();}else if(next==='RESULTS_MENU'){screen='results';stage='results';menu();sound('win');}else if(next==='OUTOFBOLTS'){screen='out';stage='out';menu();}}
     if(enterDown&&!longEnter){const elapsed=performance.now()-heldAt;if(elapsed>(stage==='manual'?pauseHoldMs-1000:1000)){$('holdProgress').hidden=false;$('holdProgress').querySelector('progress').value=elapsed/pauseHoldMs;if(Math.floor(elapsed/1000)>beepAt){beepAt=Math.floor(elapsed/1000);sound('hover');}}}
     if(stage==='manual'&&!screen&&canAct()){
-      if(aimHeld){const half=D.yawLimit(G.currentLevel())*180/Math.PI;yaw+=aimDir*D.CFG.YAW_DEG_PER_S*dt;if(Math.abs(yaw)>=half){yaw=U.clamp(yaw,-half,half);aimDir*=-1;}}
-      if(charging)range=Math.min(100,range+(pointerCharge!==null?25:17.5)*dt);
-      if(aimHeld||charging){meterSpeak+=dt;paintCharge();if(meterSpeak>.06){meterSpeak=0;setPreview(pointerSolution?.reachable?pointerSolution:{yawRad:yaw*Math.PI/180,rangePct:range});}}
+      const tap=G.tapPlay();
+      const sweeping=aimHeld||(tap&&!charging&&!pointerLocation&&!cameraDrag&&!shot?.frozen()&&window.NarbeSwitchInput.isNeutral());
+      if(sweeping){const half=D.yawLimit(G.currentLevel())*180/Math.PI;yaw+=aimDir*D.CFG.YAW_DEG_PER_S*dt;if(Math.abs(yaw)>=half){yaw=U.clamp(yaw,-half,half);aimDir*=-1;}}
+      if(charging){
+        if(!tap||pointerCharge!==null) range=Math.min(100,range+(pointerCharge!==null?25:17.5)*dt);
+        else if(!shot?.frozen()&&(U.sm().getSettings().selectionActivation==='press'||window.NarbeSwitchInput.isNeutral()))
+          range=powerCycle.advance(range,100,17.5*dt,dt);
+      }
+      if(sweeping||charging){meterSpeak+=dt;paintCharge();if(meterSpeak>.06){meterSpeak=0;setPreview(pointerSolution?.reachable?pointerSolution:{yawRad:yaw*Math.PI/180,rangePct:range});}}
     }
     if(G.currentLevel()){const sig=[G.levelIx,G.boltsUsed,G.levelScore,G.remainingGoals(),G.save.endlessBolts,G.shotsRemaining()].join('|');if(sig!==lastHud){lastHud=sig;$('chapter').textContent=G.isCustom()?'WORKSHOP LEVEL':RT.campaigns.forLevel(G.currentLevel()).name+' · LEVEL '+(G.currentLevel().order+1)+' / '+RT.campaigns.forLevel(G.currentLevel()).levels.length;$('castleName').textContent=G.currentLevel().name;$('pCrowns').innerHTML=RT.levelBrief.label(G.currentLevel())+' <b>'+G.remainingGoals()+'</b>';$('pBolts').innerHTML=(G.save.endlessBolts?'Shots used <b>'+G.boltsUsed:'Shots left <b>'+G.shotsRemaining())+'</b>';$('pScore').innerHTML='Score <b>'+G.levelScore+'</b>';}}
   }
-  function init(){hubGraphics.subscribe(()=>{if(screen==='settings')menu({preserve:true});});window.addEventListener('storage',e=>{if(e.key==='rt-ballista-castles'&&screen==='custom'&&!RT.castleFiles.isOpen())menu({preserve:true});});$('skipStory').onclick=revealStoryOptions;for(const [id,dir]of [['targetPrevious',-1],['targetNext',1]])$(id).onclick=()=>{if(screen||stage!=='target')return;scan=(targetCursor+dir+targets.length)%targets.length;choices[scan].preview();focus();speak(choiceSpeech(choices[scan]));restartScan();};['hover','select','win'].forEach(n=>window.SafeAudio?.preload(n));$('btnZoom').onclick=openZoom;$('btnPause').onclick=()=>openMenu(started?'pause':'welcome');$('exploreNext').onclick=()=>choose(0);$('explorePlay').onclick=()=>choose(1);$('exploreBack').onclick=()=>choose(2);$('btnChangeAmmo').onclick=ammoMenu;$('ammoSelect').onclick=()=>{if(stage==='ammo'&&!screen)choose(ammoCursor);};for(const [id,dir] of [['ammoPrev',-1],['ammoNext',1]])$(id).onclick=()=>{if(stage!=='ammo'||screen)return;const count=G.availableAmmo().filter(a=>G.ammoRemaining(a)>0).length;scan=(ammoCursor+dir+count)%count;choices[scan].preview();focus();speak(choices[scan].label+'. '+choices[scan].sub);restartScan();};window.addEventListener('resize',()=>{if(screen==='story'){positionStory();centerMenuRows();return;}if(lastPresentation){const p=lastPresentation;show(p.title,p.hint,p.items,p.overlay,p.note,{preserve:true});}});document.addEventListener('keydown',keyDown);document.addEventListener('keyup',keyUp);window.addEventListener('blur',clearHeld);document.addEventListener('narbe-input-cancelled',clearHeld);document.addEventListener('visibilitychange',()=>{if(document.hidden){moving=false;clearHeld();if(started&&G.CAM.phase!=='MENU')openMenu('pause');clearInterval(autoTimer);}});U.sm()?.subscribe(()=>{const nextAuto=auto();if(choiceActive&&spaceDown&&!choiceSpaceBraking&&nextAuto!==lastAuto){choiceSpaceCancelled=true;clearTimeout(spaceHoldTimer);clearInterval(reverseTimer);}lastAuto=nextAuto;if(!screen&&['manual','target'].includes(stage)){clearHeld();targets=[];G.setAimMode(easyAim()?'easy':'sweep');if(easyAim())targetMenu();else manualMenu();}restartScan();$('controlHint').textContent=!screen&&stage==='manual'?'Space: aim · Enter: charge and release · Mouse: aim, hold click to charge':auto()?'Auto scan · Enter = choose · hold Enter = pause':'Tap Space = next · hold Space = back · Enter = choose';});document.addEventListener('pointerdown',()=>{try{RT.audio?.resume();RT.audio?.musicResume();}catch{}},{passive:true});const cv=document.querySelector('#cvWrap>canvas:not(#minimap)');
+  function init(){hubGraphics.subscribe(()=>{if(screen==='settings')menu({preserve:true});});window.addEventListener('storage',e=>{if(e.key==='rt-ballista-castles'&&screen==='custom'&&!RT.castleFiles.isOpen())menu({preserve:true});});$('skipStory').onclick=revealStoryOptions;for(const [id,dir]of [['targetPrevious',-1],['targetNext',1]])$(id).onclick=()=>{if(screen||stage!=='target')return;scan=(targetCursor+dir+targets.length)%targets.length;choiceScanner.align(choices[scan].scanId);speak(choiceSpeech(choices[scan]));restartScan();};['hover','select','win'].forEach(n=>window.SafeAudio?.preload(n));$('btnZoom').onclick=openZoom;$('btnPause').onclick=()=>openMenu(started?'pause':'welcome');$('exploreNext').onclick=()=>choose(0);$('explorePlay').onclick=()=>choose(1);$('exploreBack').onclick=()=>choose(2);$('btnChangeAmmo').onclick=ammoMenu;$('ammoSelect').onclick=()=>{if(stage==='ammo'&&!screen)choose(ammoCursor);};for(const [id,dir] of [['ammoPrev',-1],['ammoNext',1]])$(id).onclick=()=>{if(stage!=='ammo'||screen)return;const count=G.availableAmmo().filter(a=>G.ammoRemaining(a)>0).length;scan=(ammoCursor+dir+count)%count;choiceScanner.align(choices[scan].scanId);speak(choices[scan].label+'. '+choices[scan].sub);restartScan();};window.addEventListener('resize',()=>{if(screen==='story'){positionStory();centerMenuRows();return;}if(lastPresentation){const p=lastPresentation;show(p.title,p.hint,p.items,p.overlay,p.note,{preserve:true});}});document.addEventListener('keydown',keyDown);document.addEventListener('keyup',keyUp);window.addEventListener('blur',clearHeld);document.addEventListener('narbe-input-cancelled',clearHeld);document.addEventListener('visibilitychange',()=>{if(document.hidden){moving=false;clearHeld();if(started&&G.CAM.phase!=='MENU')openMenu('pause');clearInterval(autoTimer);}});U.sm()?.subscribe(()=>{const nextAuto=auto();if(choiceActive&&spaceDown&&!choiceSpaceBraking&&nextAuto!==lastAuto){choiceSpaceCancelled=true;clearTimeout(spaceHoldTimer);clearInterval(reverseTimer);}lastAuto=nextAuto;if(!screen&&['manual','target'].includes(stage)){clearHeld();targets=[];G.setAimMode(easyAim()?'easy':'sweep');if(easyAim())targetMenu();else manualMenu();}restartScan();$('controlHint').textContent=!screen&&stage==='manual'?manualHint():controlHint();});document.addEventListener('pointerdown',()=>{try{RT.audio?.resume();RT.audio?.musicResume();}catch{}},{passive:true});const cv=document.querySelector('#cvWrap>canvas:not(#minimap)');
     const cameraReady=()=>!screen&&['ammo','manual','target','zoom'].includes(stage)&&!charging&&!enterDown&&!spaceDown;
     document.addEventListener('wheel',e=>{if(!cameraReady()||e.ctrlKey)return;e.preventDefault();const units=e.deltaMode===1?16:e.deltaMode===2?innerHeight:1;G.zoomView(-U.clamp(e.deltaY*units,-120,120)*.0018);zoomReadout();if(pointerLocation)pointerSolution=null;},{passive:false});
     cv.addEventListener('contextmenu',e=>e.preventDefault());
     cv.addEventListener('pointerdown',e=>{if(e.button!==2||!cameraReady())return;e.preventDefault();cameraDrag={id:e.pointerId,x:e.clientX,y:e.clientY};cv.setPointerCapture(e.pointerId);});
     cv.addEventListener('pointermove',e=>{if(cameraDrag?.id!==e.pointerId)return;e.preventDefault();G.orbitView(e.clientX-cameraDrag.x,e.clientY-cameraDrag.y);cameraDrag.x=e.clientX;cameraDrag.y=e.clientY;});
     window.addEventListener('pointerup',e=>{if(cameraDrag?.id!==e.pointerId||e.button!==2)return;e.preventDefault();cameraDrag=null;G.showView('aim');pointerSolution=null;if(cv.hasPointerCapture(e.pointerId))cv.releasePointerCapture(e.pointerId);});
-    const pointerReady=()=>stage==='manual'&&!screen&&canAct()&&!enterDown&&!spaceDown;
+    const pointerReady=()=>stage==='manual'&&!screen&&canAct()&&!enterDown&&!spaceDown&&
+      !(G.tapPlay()&&charging&&pointerCharge===null);
     const pointAt=e=>{G.beginAimView();const solution=G.aimAtPointer(e.clientX,e.clientY,ammo);pointerLocation={x:e.clientX,y:e.clientY};pointerSolution=charging?null:solution;G.CAM.pointerAiming=true;aimHeld=false;if(solution?.reachable){yaw=solution.yawRad*180/Math.PI;if(charging){setPreview({yawRad:solution.yawRad,rangePct:range});}else{range=solution.rangePct;setPreview(solution);}}paintCharge();positionCharge();};
     const beginPointer=e=>{if(e.button!==0||!pointerReady()||charging)return;e.preventDefault();if(e.currentTarget===cv)pointAt(e);cv.setPointerCapture(e.pointerId);if(e.pointerType==='mouse'){if(!pointerSolution?.reachable)return;pointerCharge=e.pointerId;startCharge(true);G.CAM.pointerAiming=true;}else{pointerAim={id:e.pointerId};}};
     cv.addEventListener('pointerdown',beginPointer);$('btnPointerFire').addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')beginPointer(e);});
